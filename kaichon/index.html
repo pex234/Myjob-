@@ -1,0 +1,600 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<title>ไก่ชนไทย 3D</title>
+<meta name="claude:search" content="A 3D prototype of a Thai fighting rooster standing in a round village ring at dusk. Drag to orbit the camera, pinch to zoom, and switch between three Thai rooster colourings. The first step of a rooster raising and training game, in Thai.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chonburi&family=Sarabun:wght@400;600&display=swap">
+<style>
+:root{color-scheme:dark;--ink:#fff3dc;--deep:#35131a;--gold:#ffc548}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;display:flex;flex-direction:column;overflow:hidden;background:#d9734a;color:var(--ink);font:16px/1.5 Sarabun,"Noto Sans Thai",Thonburi,sans-serif}
+#stage{position:relative;flex:1;min-height:0}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab;outline-offset:-4px}
+canvas:active{cursor:grabbing}
+header{position:absolute;inset:0 0 auto;padding:14px 20px 40px;pointer-events:none;background:linear-gradient(#35131ae0,#35131a99 55%,#35131a00)}
+h1{margin:0;font:400 34px/1.35 Chonburi,Sarabun,serif}
+header p{margin:0}
+footer{padding:14px 16px 18px;background:var(--deep)}
+#about{margin:0 auto 12px;max-width:560px;text-align:center;min-height:3em}
+#breeds{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;max-width:560px;margin:auto}
+button{min-height:52px;padding:6px 4px;border:2px solid #7c3b3a;border-radius:10px;background:#52212a;color:var(--ink);font:600 15px/1.25 inherit;font-family:inherit;cursor:pointer}
+button[aria-pressed=true]{background:var(--gold);border-color:var(--gold);color:#35131a}
+:focus-visible{outline:3px solid #fff;outline-offset:2px}
+#fail{position:absolute;inset:35% 24px auto;text-align:center;font-size:18px}
+</style>
+</head>
+<body>
+<main id="stage">
+<canvas id="view" tabindex="0" role="img" aria-label="ไก่ชนไทยยืนบนสังเวียน ใช้ปุ่มลูกศรหมุนกล้อง และปุ่มบวกลบเพื่อซูม"></canvas>
+<header><h1>ไก่ชนไทย</h1><p>ลากเพื่อหมุน ถ่างนิ้วเพื่อซูม</p></header>
+<p id="fail" hidden>เครื่องนี้เปิดภาพ 3D ไม่ได้ ลองปิดแล้วเปิดใหม่ หรือเปิดในเบราว์เซอร์อื่น</p>
+</main>
+<footer><p id="about"></p><div id="breeds" role="group" aria-label="เลือกสีไก่"></div></footer>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+
+// ---------- สีไก่ ----------
+// body ลำตัว, hackle สร้อย (โคน, ปลาย), wing ปีก, tail หางกะรวย, fan หางพัด, horn ปากและแข้ง
+const BREEDS = [
+  { name: 'เหลืองหางขาว', about: 'สร้อยเหลืองทอง ลำตัวดำ หางขาวยาว ปากและแข้งสีงาช้าง',
+    body: '#15151b', sheen: '#24324a', hackle: ['#b8630c', '#ffc13a'], wing: '#1a1a22', bay: '#e79a24',
+    tail: ['#e8e2d2', '#fffdf4'], fan: '#17171d', horn: '#ead9a8', eye: '#f4e7b0' },
+  { name: 'ประดู่หางดำ', about: 'สร้อยแดงเข้มสีเม็ดมะขาม ลำตัวและหางดำ ปากและแข้งสีเข้ม',
+    body: '#141217', sheen: '#2b2038', hackle: ['#35090b', '#a3281c'], wing: '#17141a', bay: '#6d1a16',
+    tail: ['#0f1216', '#1f3a3c'], fan: '#101014', horn: '#5a4a3c', eye: '#d98f3a' },
+  { name: 'เขียวเลาหางขาว', about: 'สร้อยขาวแซมเขียว ลำตัวดำเหลือบเขียว หางขาว ปากและแข้งสีงาช้าง',
+    body: '#0f1a17', sheen: '#1c4a3a', hackle: ['#1d5a42', '#eef0dc'], wing: '#12201b', bay: '#2c7a58',
+    tail: ['#dfe3d6', '#fbfdf4'], fan: '#10201a', horn: '#e6d8ae', eye: '#f0e2ac' }
+];
+
+// ---------- เครื่องมือปั้นรูปทรง ----------
+const V = (x, y, z = 0) => new THREE.Vector3(x, y, z);
+const C = c => new THREE.Color(c);
+let seed = 7;
+const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const jit = a => (rnd() - .5) * 2 * a;
+const lerp = (a, b, t) => a + (b - a) * t;
+
+// ตาข่ายหนึ่งผืนที่รวมหลายชิ้นไว้ด้วยกัน เพื่อให้มือถือวาดได้เร็ว
+class Mesher {
+  constructor() { this.p = []; this.c = []; this.i = []; }
+  vert(v, c) { this.p.push(v.x, v.y, v.z); this.c.push(c.r, c.g, c.b); return this.p.length / 3 - 1; }
+
+  // ขนหนึ่งเส้น: โคน p, ทิศ d, หันหน้าไปทาง n, โค้งตาม bend
+  feather(p, d, n, len, wid, bend, colorAt, { seg = 5, blunt = 0 } = {}) {
+    const side = V().crossVectors(d, n).normalize(), up = V().crossVectors(side, d).normalize();
+    let prev = null;
+    for (let k = 0; k <= seg; k++) {
+      const s = k / seg;
+      const q = p.clone().addScaledVector(d, len * s).addScaledVector(bend, len * s * s);
+      const shape = blunt ? Math.sqrt(Math.max(0, 1 - Math.pow(s, 6))) : 1 - Math.pow(s, 2.4);
+      const w = wid * (.35 + .65 * Math.min(1, s * 3)) * shape;
+      const c = colorAt(s), rim = c.clone().multiplyScalar(.72);
+      const row = [
+        this.vert(q.clone().addScaledVector(side, -w), rim),
+        this.vert(q.clone().addScaledVector(up, w * .28), c),
+        this.vert(q.clone().addScaledVector(side, w), rim)];
+      if (prev) for (let j = 0; j < 2; j++)
+        this.i.push(prev[j], prev[j + 1], row[j], prev[j + 1], row[j + 1], row[j]);
+      prev = row;
+    }
+  }
+
+  // ผิวที่ลากผ่านหน้าตัดตามแนวเส้นกลางลำตัว
+  loft(sk, rows, cols, colorAt) {
+    const base = this.p.length / 3;
+    for (let r = 0; r <= rows; r++) for (let k = 0; k <= cols; k++) {
+      const t = r / rows, a = k / cols * Math.PI * 2;
+      this.vert(sk.at(t, a).p, colorAt(t, a));
+    }
+    const w = cols + 1;
+    for (let r = 0; r < rows; r++) for (let k = 0; k < cols; k++) {
+      const a = base + r * w + k;
+      this.i.push(a, a + 1, a + w, a + 1, a + w + 1, a + w);
+    }
+  }
+
+  mesh(mat) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3));
+    g.setIndex(this.i);
+    g.computeVertexNormals();
+    const m = new THREE.Mesh(g, mat);
+    m.castShadow = m.receiveShadow = true;
+    return m;
+  }
+}
+
+// โครงเส้นกลาง: แต่ละจุดคือ [x, y, ครึ่งความสูง, ครึ่งความกว้าง] มุม 0 คือด้านหลังของตัวไก่
+function skeleton(pts, z = 0) {
+  const path = new THREE.CatmullRomCurve3(pts.map(q => V(q[0], q[1])), false, 'centripetal');
+  const size = new THREE.CatmullRomCurve3(pts.map(q => V(q[2], q[3])));
+  return {
+    at(t, a, grow = 1) {
+      const T = path.getTangent(t), N = V(-T.y, T.x), s = size.getPoint(t);
+      const h = Math.max(.004, s.x) * grow, w = Math.max(.004, s.y) * grow;
+      const cs = Math.cos(a), sn = Math.sin(a);
+      return {
+        p: path.getPoint(t).addScaledVector(N, cs * h).add(V(0, 0, sn * w + z)),
+        n: N.clone().multiplyScalar(cs / h).add(V(0, 0, sn / w)).normalize(), T
+      };
+    }
+  };
+}
+
+// ---------- ปั้นไก่ ----------
+const plume = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .42, metalness: .12, side: THREE.DoubleSide });
+const skin = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .62 });
+const horny = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .38 });
+const shiny = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .08 });
+
+function blob(m, x, y, z, rx, ry, rz, color, tilt = 0) {
+  const g = new THREE.SphereGeometry(1, 14, 10), pos = g.attributes.position, base = m.p.length / 3, c = C(color);
+  for (let k = 0; k < pos.count; k++) {
+    const v = V().fromBufferAttribute(pos, k);
+    v.set(v.x * rx, v.y * ry, v.z * rz).applyAxisAngle(V(0, 0, 1), tilt);
+    m.vert(v.add(V(x, y, z)), c);
+  }
+  for (const k of g.index.array) m.i.push(base + k);
+}
+
+function buildRooster(b) {
+  seed = 7;
+  const bird = new THREE.Group(), torso = new THREE.Group(), neck = new THREE.Group(), tail = new THREE.Group();
+  const black = C(b.body), sheen = C(b.sheen), root = C(b.hackle[0]), tip = C(b.hackle[1]);
+  const wing = C(b.wing), bay = C(b.bay), horn = C(b.horn), red = C('#b3202a'), darkRed = C('#7d1420');
+  const mix = (p, q, t) => p.clone().lerp(q, t);
+  const dark = () => { const c = mix(black, sheen, rnd() * .7); return s => mix(c, sheen, s * .5); };
+  const gold = () => { const j = .88 + rnd() * .2; return s => mix(root, tip, Math.min(1, s * 1.5)).multiplyScalar(j); };
+
+  // ลำตัว อกผายไหล่ยก ท้ายลาด
+  const bodySk = skeleton([
+    [-1.55, 3.3, .1, .1], [-1.25, 3.5, .45, .42], [-.65, 3.8, .82, .78], [.05, 4.15, 1, 1],
+    [.65, 4.6, .94, .98], [1.02, 5.1, .66, .7], [1.12, 5.5, .4, .44]]);
+  const flesh = new Mesher(), coat = new Mesher();
+  flesh.loft(bodySk, 24, 24, () => black);
+  for (let r = 0; r < 19; r++) {
+    const t = .97 - r * .048;
+    for (let k = 0; k < 24; k++) {
+      const s = bodySk.at(t, (k + (r % 2) / 2) / 24 * Math.PI * 2);
+      const d = s.T.clone().negate().addScaledVector(s.n, .16).normalize();
+      coat.feather(s.p, d, s.n, .5 + rnd() * .1, .16, s.n.clone().multiplyScalar(-.18), dark(), { seg: 4, blunt: 1 });
+    }
+  }
+  // สร้อยหลังและระย้า ไหลจากหลังลงสองข้างโคนหาง
+  for (let r = 0; r < 9; r++) for (let k = 0; k < 17; k++) {
+    const a = (k / 16 - .5) * 1.9 + jit(.05), s = bodySk.at(.6 - r * .055, a, 1.06);
+    const d = s.T.clone().negate().addScaledVector(s.n, .2).add(V(0, 0, a * .1)).normalize();
+    const L = (1 + r * .05 + rnd() * .25) * (1 - Math.abs(a) * .22);
+    coat.feather(s.p, d, s.n, L, .07, V(-.05, -.3 - Math.abs(a) * .22, a * .08), gold(), { seg: 6 });
+  }
+  // ปีกหุบสองข้าง เรียงขนปีกยาว ขนกลาง และหัวปีก
+  for (const z of [-1, 1]) {
+    const rows = [
+      // จำนวน, t เริ่ม, t จบ, มุมเริ่ม, มุมจบ, ยาว, กว้าง, ขยาย, สี
+      [11, .60, .44, 2.05, 1.05, 1.75, .17, 1.12, wing, wing],
+      [10, .68, .52, 1.85, 1.0, 1.0, .17, 1.17, bay, wing],
+      [10, .76, .60, 2.05, .95, .62, .16, 1.2, wing, sheen],
+      [9, .82, .68, 1.85, .92, .5, .15, 1.2, bay, tip],
+      [8, .88, .77, 1.95, .95, .46, .14, 1.17, wing, sheen]];
+    for (const [n, t0, t1, a0, a1, L, W, grow, c0, c1] of rows) for (let k = 0; k < n; k++) {
+      const u = k / (n - 1), s = bodySk.at(lerp(t0, t1, u), z * lerp(a0, a1, u), grow + u * .015);
+      const d = s.T.clone().negate().addScaledVector(s.n, .05).normalize();
+      const j = .9 + rnd() * .2;
+      coat.feather(s.p, d, s.n, L * (.86 + u * .14), W, V(.02, -.03, -z * .1),
+        q => mix(c0, c1, q).multiplyScalar(j), { seg: 6, blunt: 1 });
+    }
+  }
+  // สร้อยคอชั้นล่าง คลุมจากโคนคอลงบ่า
+  for (let r = 0; r < 6; r++) for (let k = 0; k < 26; k++) {
+    const a = (k + (r % 2) / 2) / 26 * Math.PI * 2, back = .5 + .5 * Math.cos(a);
+    if (back < .3) continue;                                 // อกคงสีดำ
+    const s = bodySk.at(.82 + r * .034, a, 1.07);
+    const d = s.T.clone().negate().addScaledVector(s.n, .2).normalize();
+    coat.feather(s.p, d, s.n, .55 + back * .55 + rnd() * .16, .085, s.n.clone().multiplyScalar(-.16), gold(), { seg: 6 });
+  }
+  torso.add(flesh.mesh(plume), coat.mesh(plume));
+
+  // หาง: หางพัดเป็นแผง แล้วทับด้วยหางกะรวยเส้นยาว
+  const tl = new Mesher(), t0 = C(b.tail[0]), t1 = C(b.tail[1]), fan = C(b.fan);
+  for (const z of [-1, 1]) {
+    for (let k = 0; k < 7; k++) {
+      const e = .78 - k * .12;
+      tl.feather(V(-1.15, 3.72 - k * .05, z * (.05 + k * .035)), V(-Math.cos(e), Math.sin(e), z * .06 * k * .6).normalize(),
+        V(.1, .1, z), 1.9 - k * .08, .23, V(-.12, -.1, z * .02), s => mix(fan, sheen, s * .35), { seg: 7, blunt: 1 });
+    }
+    for (let k = 0; k < 14; k++) {
+      const e = 1.16 - k * .085 + jit(.03), L = 4.1 - k * .19 + jit(.12);
+      tl.feather(V(-1.0 - k * .02, 3.95 - k * .045, z * (.05 + k * .035)),
+        V(-Math.cos(e), Math.sin(e), z * (.03 + k * .025)).normalize(), V(.25, .25, z * .9),
+        L, .2 - k * .006, V(-.42, -.72 + k * .02, z * .06), s => mix(t0, t1, s), { seg: 14 });
+    }
+  }
+  tail.add(tl.mesh(plume));
+  torso.add(tail);
+
+  // คอยาวตั้ง และหัว
+  neck.position.set(1.0, 5.0, 0);
+  const nk = new Mesher(), hk = new Mesher(), face = new Mesher(), bill = new Mesher(), eyes = new Mesher();
+  const neckSk = skeleton([[-.12, -.35, .5, .55], [.06, .25, .42, .44], [.13, .8, .31, .31], [.17, 1.35, .25, .24], [.27, 1.85, .23, .21], [.36, 2.08, .2, .18]]);
+  nk.loft(neckSk, 18, 18, (t, a) => t > .62 && Math.cos(a) < -.15 ? red : root);
+  for (let r = 0; r < 17; r++) {
+    const u = r / 16, t = .93 - u * .56, n = 22;             // หยุดเหนือบ่า ขนล่างกางคลุมไหล่
+    for (let k = 0; k < n; k++) {
+      const a = (k + (r % 2) / 2) / n * Math.PI * 2;
+      if (t > .66 && Math.cos(a) < -.3) continue;            // เว้นหนังแดงใต้คอ
+      const s = neckSk.at(t, a);
+      const d = s.T.clone().negate().addScaledVector(s.n, .18 + .5 * u * u).normalize();
+      hk.feather(s.p, d, s.n, .48 + u * .5 + rnd() * .1, .06 + u * .03, s.n.clone().multiplyScalar(.03 - u * .1), gold(), { seg: 5 });
+    }
+  }
+  // หัวทรงยาว โหนกคิ้วชัด หน้าแดง
+  const headSk = skeleton([[.04, 2.2, .05, .05], [.12, 2.22, .2, .17], [.34, 2.26, .27, .225], [.58, 2.24, .235, .19], [.76, 2.19, .16, .13], [.84, 2.16, .1, .09]]);
+  face.loft(headSk, 18, 20, (t, a) => mix(red, darkRed, .35 + .35 * Math.sin(t * 23) * Math.sin(a * 5)));
+  // หงอนหิน สามแถวเตี้ยแนบหัว
+  for (let k = 0; k < 6; k++) {
+    const u = k / 5, h = Math.sin((u * .8 + .15) * Math.PI);
+    blob(face, .24 + u * .46, 2.5 - u * .1, 0, .075, .075 + h * .075, .05, '#c4252e', -.25);
+    for (const z of [-1, 1]) blob(face, .26 + u * .4, 2.47 - u * .09, z * .075, .06, .04 + h * .04, .04, '#a81c27', -.25);
+  }
+  for (const z of [-1, 1]) {
+    blob(face, .5, 2.37, z * .165, .17, .045, .06, '#96182a', -.22);      // โหนกคิ้ว
+    blob(face, .22, 2.1, z * .18, .075, .11, .035, '#c02a34', .2);        // ตุ้มหู
+    blob(face, .62, 1.99, z * .06, .07, .1, .03, '#b8222c', .3);         // เหนียงเล็ก
+    blob(eyes, .5, 2.28, z * .183, .072, .072, .05, b.eye);
+    blob(eyes, .512, 2.282, z * .222, .036, .038, .018, '#080608');
+    blob(eyes, .524, 2.298, z * .239, .01, .01, .005, '#ffffff');
+  }
+  const billTone = (t, a) => horn.clone().multiplyScalar(1.02 - t * .2 - (Math.cos(a) > .8 ? .12 : 0));
+  bill.loft(skeleton([[.7, 2.24, .13, .12], [.88, 2.235, .125, .1], [1.04, 2.19, .09, .068], [1.15, 2.09, .04, .032], [1.17, 2.02, .008, .008]]), 14, 14, billTone);
+  bill.loft(skeleton([[.7, 2.1, .07, .1], [.88, 2.09, .06, .08], [1.03, 2.07, .035, .045], [1.1, 2.06, .006, .008]]), 8, 12, (t, a) => billTone(t, a).multiplyScalar(.82));
+  for (const z of [-1, 1]) blob(bill, .9, 2.27, z * .088, .03, .014, .012, '#3a2418', -.2);
+  neck.add(nk.mesh(skin), hk.mesh(plume), face.mesh(skin), bill.mesh(horny), eyes.mesh(shiny));
+  torso.add(neck);
+
+  // ขา: น่องหุ้มขน แข้งมีเกล็ด เดือย และนิ้ว
+  for (const z of [-1, 1]) {
+    const leg = new THREE.Group(), th = new Mesher(), sh = new Mesher();
+    const thigh = skeleton([[.38, 4.0, .5, .3], [.36, 3.4, .56, .36], [.16, 2.8, .4, .28], [-.06, 2.3, .23, .18], [-.16, 2.02, .15, .13]]);
+    th.loft(thigh, 14, 16, () => black);
+    for (let r = 0; r < 13; r++) for (let k = 0; k < 14; k++) {
+      const s = thigh.at(.08 + r * .066, (k + (r % 2) / 2) / 14 * Math.PI * 2);
+      const d = s.T.clone().addScaledVector(s.n, .14).normalize();
+      th.feather(s.p, d, s.n, .42 - r * .014, .12 - r * .004, s.n.clone().multiplyScalar(-.2), dark(), { seg: 4, blunt: 1 });
+    }
+    const pts = [];
+    for (let k = 0; k <= 26; k++) {
+      const u = k / 26, knob = .05 * Math.exp(-Math.pow(u * 9, 2)) + .045 * Math.exp(-Math.pow((1 - u) * 7, 2));
+      const scale = .012 * (k % 2);
+      pts.push([lerp(-.17, .22, u), lerp(2.12, .16, u), .125 + knob + scale, .105 + knob + scale * .6]);
+    }
+    sh.loft(skeleton(pts), 104, 14, (t, a) => horn.clone().multiplyScalar(.8 + .24 * Math.abs(Math.sin(t * 13 * Math.PI)) - (Math.cos(a) < 0 ? 0 : .1)));
+    const spur = [[.06, .82, .085, .085], [-.12, .8, .07, .065], [-.3, .84, .045, .04], [-.46, .95, .006, .006]];
+    sh.loft(skeleton(spur), 10, 10, t => horn.clone().multiplyScalar(.95 - t * .45));
+    leg.add(th.mesh(plume), sh.mesh(horny));
+
+    for (const [ang, L] of [[.5, 1.0], [0, 1.25], [-.5, 1.0], [Math.PI - .25, .62]]) {
+      const toe = new Mesher(), q = [];
+      for (let k = 0; k <= 14; k++) {
+        const u = k / 14, knuckle = .018 * Math.pow(Math.sin(u * Math.PI * 3.5), 2);
+        q.push([u * L, .15 - .06 * u + .05 * Math.sin(u * Math.PI), .105 - .055 * u + knuckle, .11 - .06 * u + knuckle]);
+      }
+      toe.loft(skeleton(q), 56, 10, t => horn.clone().multiplyScalar(.78 + .22 * Math.abs(Math.sin(t * 9 * Math.PI))));
+      toe.loft(skeleton([[L - .03, .1, .055, .05], [L + .13, .11, .042, .034], [L + .27, .02, .004, .004]]), 8, 8, () => horn.clone().multiplyScalar(.42));
+      const m = toe.mesh(horny);
+      m.position.set(.22, 0, 0);
+      m.rotation.y = ang * z;
+      leg.add(m);
+    }
+    // ยืนก้าวขาเหลื่อมกันเล็กน้อย
+    leg.position.set(z * .2, 0, z * .5);
+    leg.rotation.y = -z * .12;
+    bird.add(leg);
+  }
+  bird.add(torso);
+  return { bird, torso, neck, tail };
+}
+
+// ---------- ฉาก ----------
+function canvasTexture(w, h, draw) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  draw(c.getContext('2d'));
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+const mat = (color, roughness = .85) => new THREE.MeshStandardMaterial({ color, roughness });
+
+function buildSky() {
+  const tex = canvasTexture(1024, 512, g => {
+    const s = g.createLinearGradient(0, 0, 0, 512);
+    [[0, '#5b3563'], [.24, '#a94a5c'], [.38, '#e8794c'], [.47, '#ffc069'], [.51, '#ffdf9a'], [1, '#c98a55']].forEach(q => s.addColorStop(...q));
+    g.fillStyle = s; g.fillRect(0, 0, 1024, 512);
+    const sun = g.createRadialGradient(700, 222, 8, 700, 222, 130);
+    [[0, '#fffbe6'], [.13, '#fff3bd'], [.17, '#ffdf8a99'], [1, '#ffdf8a00']].forEach(q => sun.addColorStop(...q));
+    g.fillStyle = sun; g.fillRect(560, 80, 280, 280);
+    seed = 41;
+    for (let k = 0; k < 34; k++) {                             // เมฆเป็นแถบบาง
+      const x = rnd() * 1024, y = 100 + rnd() * 105, w = 60 + rnd() * 130;
+      g.fillStyle = k % 3 ? '#ffd9a133' : '#7b3a5a30';
+      g.beginPath(); g.ellipse(x, y, w, 3 + rnd() * 6, 0, 0, 7); g.fill();
+    }
+  });
+  return new THREE.Mesh(new THREE.SphereGeometry(170, 40, 24), new THREE.MeshBasicMaterial({ map: tex, side: THREE.BackSide, fog: false }));
+}
+
+function buildArena() {
+  const g = new THREE.Group();
+  const add = (geo, m, x = 0, y = 0, z = 0, shadow = true) => {
+    const o = new THREE.Mesh(geo, m);
+    o.position.set(x, y, z);
+    o.castShadow = o.receiveShadow = shadow;
+    g.add(o);
+    return o;
+  };
+  // พื้นดินอัดในสังเวียน
+  const dirt = canvasTexture(1024, 1024, c => {
+    c.fillStyle = '#b0713f'; c.fillRect(0, 0, 1024, 1024);
+    seed = 99;
+    for (let k = 0; k < 5200; k++) {
+      c.fillStyle = ['#8f5830', '#c58a54', '#a06436', '#d29c66'][k % 4] + '55';
+      c.beginPath(); c.ellipse(rnd() * 1024, rnd() * 1024, 1 + rnd() * 9, 1 + rnd() * 4, rnd() * 3, 0, 7); c.fill();
+    }
+    c.strokeStyle = '#f7e6c4cc'; c.lineWidth = 9;
+    c.beginPath(); c.arc(512, 512, 300, 0, 7); c.stroke();
+    c.strokeStyle = '#7a462455'; c.lineWidth = 2;             // รอยคุ้ยดิน
+    for (let k = 0; k < 110; k++) {
+      const x = 250 + rnd() * 520, y = 250 + rnd() * 520, a = rnd() * 6;
+      for (let j = -1; j < 2; j++) { c.beginPath(); c.moveTo(x + j * 6, y); c.lineTo(x + j * 6 + Math.cos(a) * 24, y + Math.sin(a) * 24); c.stroke(); }
+    }
+  });
+  const floor = add(new THREE.CircleGeometry(9.2, 72), new THREE.MeshStandardMaterial({ map: dirt, roughness: .95 }), 0, 0, 0);
+  floor.rotation.x = -Math.PI / 2; floor.castShadow = false;
+
+  // ขอบสังเวียนสานไม้ไผ่ เบาะแดงด้านบน
+  const weave = canvasTexture(256, 128, c => {
+    c.fillStyle = '#7d4d22'; c.fillRect(0, 0, 256, 128);
+    for (let y = 0; y < 8; y++) for (let x = 0; x < 16; x++) {
+      const up = (x + y) % 2;
+      c.fillStyle = up ? '#d9a65a' : '#bd8540';
+      up ? c.fillRect(x * 16 + 1, y * 16 - 1, 14, 18) : c.fillRect(x * 16 - 1, y * 16 + 2, 18, 12);
+    }
+  });
+  weave.wrapS = THREE.RepeatWrapping; weave.repeat.set(26, 1);
+  add(new THREE.CylinderGeometry(9.2, 9.2, 1.7, 72, 1, true), new THREE.MeshStandardMaterial({ map: weave, roughness: .8, side: THREE.DoubleSide }), 0, .85, 0);
+  const pad = new THREE.TorusGeometry(9.2, .24, 12, 96);
+  add(pad, mat('#b41f2c', .55), 0, 1.78, 0).rotation.x = Math.PI / 2;
+  for (let k = 0; k < 16; k++) {
+    const a = k / 16 * Math.PI * 2;
+    const band = add(new THREE.TorusGeometry(.26, .05, 8, 16), mat('#f0b93a', .5), Math.cos(a) * 9.2, 1.78, Math.sin(a) * 9.2);
+    band.rotation.y = -a;
+    add(new THREE.CylinderGeometry(.11, .13, 1.9, 8), mat('#6b3f1d'), Math.cos(a) * 9.42, .9, Math.sin(a) * 9.42);
+  }
+  // ลานดินกับทุ่งนา
+  const yard = add(new THREE.CircleGeometry(34, 64), mat('#a86f43', 1), 0, -.03, 0); yard.rotation.x = -Math.PI / 2; yard.castShadow = false;
+  const field = add(new THREE.CircleGeometry(165, 64), mat('#8d8a3c', 1), 0, -.08, 0); field.rotation.x = -Math.PI / 2; field.castShadow = false;
+
+  // สุ่มไก่
+  const coop = (x, z, s) => {
+    const o = new THREE.Group(), bam = mat('#d8a552', .6);
+    const prof = u => [Math.sin(Math.min(1, .2 + u * .95) * Math.PI / 2) * 2, 3.2 * (1 - Math.pow(u, 1.7))];
+    for (let k = 0; k < 22; k++) {
+      const a = k / 22 * Math.PI * 2, pts = [];
+      for (let j = 0; j <= 8; j++) { const [r, y] = prof(j / 8); pts.push(V(Math.cos(a + j * .05) * r, y, Math.sin(a + j * .05) * r)); }
+      o.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 10, .045, 5), bam));
+    }
+    for (const u of [0, .16, .4, .62, .82, 1]) {
+      const [r, y] = prof(u), ring = new THREE.Mesh(new THREE.TorusGeometry(r, .07, 6, 40), bam);
+      ring.rotation.x = Math.PI / 2; ring.position.y = y; o.add(ring);
+    }
+    o.position.set(x, 0, z); o.scale.setScalar(s); g.add(o);
+  };
+  coop(-15, -25, 2); coop(-22, -21, 1.8); coop(24, 17, 2); coop(17, 25, 1.8); coop(-24, 18, 2);
+
+  // เรือนไทยใต้ถุนสูง
+  const house = (x, z, s, turn) => {
+    const o = new THREE.Group(), wood = mat('#6d3520'), roof = mat('#8c3322');
+    const box = (w, h, d, m, px, py, pz) => { const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); b.position.set(px, py, pz); o.add(b); };
+    for (const px of [-4, 0, 4]) for (const pz of [-2.4, 2.4]) box(.4, 4, .4, wood, px, 2, pz);
+    box(10, .4, 6.6, wood, 0, 4, 0); box(8.4, 3, 5, mat('#8f4a29'), 0, 5.6, 0);
+    for (const px of [-2.4, 2.4]) box(1.3, 1.5, .1, mat('#ffcf7a', .4), px, 5.7, 2.52);
+    const curve = [[3.9, 6.6], [2.7, 7.5], [1.3, 9], [0, 11.4]], sh = new THREE.Shape();
+    sh.moveTo(-3.9, 6.6);
+    sh.quadraticCurveTo(-1.5, 7.6, 0, 11.4); sh.quadraticCurveTo(1.5, 7.6, 3.9, 6.6); sh.closePath();
+    const rf = new THREE.Mesh(new THREE.ExtrudeGeometry(sh, { depth: 9.8, bevelEnabled: false, curveSegments: 10 }), roof);
+    rf.rotation.y = Math.PI / 2; rf.position.x = -4.9; o.add(rf);
+    for (const px of [-5, 5]) for (const sgn of [-1, 1]) {      // ปั้นลม
+      const e = new THREE.Mesh(new THREE.TubeGeometry(new THREE.QuadraticBezierCurve3(V(px, 6.4, sgn * 4.4), V(px, 7.7, sgn * 1.5), V(px, 12, 0)), 14, .16, 6), mat('#e0a348'));
+      o.add(e);
+    }
+    o.position.set(x, 0, z); o.rotation.y = turn; o.scale.setScalar(s); g.add(o);
+  };
+  house(-44, -46, 1.7, .7); house(52, -36, 1.5, -.9); house(-40, 52, 1.6, 2.4);
+
+  // ตาลโตนด
+  const palms = new Mesher(), trunk = C('#4d3026'), leafA = C('#3f5a2a'), leafB = C('#7f8a3a');
+  seed = 23;
+  for (let k = 0; k < 19; k++) {
+    const a = k / 19 * Math.PI * 2 + jit(.12), r = 60 + rnd() * 62, h = 19 + rnd() * 11, x = Math.cos(a) * r, z = Math.sin(a) * r;
+    const lean = jit(1.5);
+    palms.loft(skeleton([[x, -.5, .9, .9], [x + lean * .3, h * .35, .55, .55], [x + lean * .7, h * .7, .6, .6], [x + lean, h, .45, .45]], z), 8, 8, () => trunk);
+    for (let j = 0; j < 20; j++) {
+      const f = j * 2.4, e = 1.25 - j * .11, c = V(x + lean, h, z).add(V(Math.cos(f) * Math.cos(e), Math.sin(e), Math.sin(f) * Math.cos(e)).multiplyScalar(3.1));
+      const out = V(Math.cos(f) * Math.cos(e), Math.sin(e), Math.sin(f) * Math.cos(e)), sd = V(-Math.sin(f), 0, Math.cos(f));
+      const face = V().crossVectors(out, sd);
+      for (let q = -4; q <= 4; q++) {
+        const d = out.clone().multiplyScalar(Math.cos(q * .32)).addScaledVector(sd, Math.sin(q * .32)).normalize();
+        palms.feather(c, d, face, 2.7, .42, V(0, -.2, 0), s => leafA.clone().lerp(leafB, s), { seg: 2 });
+      }
+    }
+  }
+  const pm = palms.mesh(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .9, side: THREE.DoubleSide }));
+  pm.castShadow = false; g.add(pm);
+
+  // ธงราวรอบลาน
+  const flags = new Mesher(), poles = 9, tone = ['#c8202e', '#fff1d0', '#2b4f94', '#f1b32e'].map(C);
+  for (let k = 0; k < poles; k++) {
+    const A = k / poles * Math.PI * 2, B = (k + 1) / poles * Math.PI * 2, R = 31;
+    const p = V(Math.cos(A) * R, 11, Math.sin(A) * R), q = V(Math.cos(B) * R, 11, Math.sin(B) * R);
+    add(new THREE.CylinderGeometry(.16, .22, 11.4, 8), mat('#7a4a24'), p.x, 5.6, p.z, false);
+    const mid = p.clone().add(q).multiplyScalar(.5); mid.y -= 4;
+    const line = new THREE.QuadraticBezierCurve3(p, mid, q);
+    g.add(new THREE.Mesh(new THREE.TubeGeometry(line, 20, .04, 4), mat('#e9d9b4')));
+    for (let j = 1; j < 18; j++) {
+      const c = line.getPoint(j / 18), T = line.getTangent(j / 18).multiplyScalar(.5), i = [c.clone().sub(T), c.clone().add(T), c.clone().add(V(0, -1.5, 0))].map(v => flags.vert(v, tone[j % 4]));
+      flags.i.push(...i);
+    }
+  }
+  const fm = flags.mesh(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .8, side: THREE.DoubleSide }));
+  fm.castShadow = false; g.add(fm);
+  return g;
+}
+
+// ---------- เริ่มทำงาน ----------
+const canvas = $('view');
+const still = matchMedia('(prefers-reduced-motion: reduce)');
+let renderer = null;
+try { renderer = new THREE.WebGLRenderer({ canvas, antialias: true }); } catch (e) { $('fail').hidden = false; }
+
+const cam = { az: .95, el: .14, r: 1, breed: 0 };              // r คือสัดส่วนของระยะที่พอดีจอ
+let rooster = null, dirty = true, touchedAt = -1e9;
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(34, 1, .5, 400);
+
+function pick(k) {
+  cam.breed = k;
+  $('about').textContent = BREEDS[k].about;
+  [...$('breeds').children].forEach((e, j) => e.setAttribute('aria-pressed', j === k));
+  if (!renderer) return;
+  if (rooster) {
+    scene.remove(rooster.bird);
+    rooster.bird.traverse(o => o.geometry && o.geometry.dispose());
+  }
+  rooster = buildRooster(BREEDS[k]);
+  scene.add(rooster.bird);
+  dirty = true;
+}
+
+BREEDS.forEach((b, k) => {
+  const e = document.createElement('button');
+  e.type = 'button'; e.id = 'breed-' + k; e.textContent = b.name;
+  e.onclick = () => pick(k);
+  $('breeds').append(e);
+});
+
+if (renderer) {
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.0;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  scene.fog = new THREE.Fog('#f0a566', 45, 190);
+
+  // แสงสะท้อนใช้ฟ้าโทนกลาง ขนดำจะได้ไม่ติดส้ม
+  const sky = buildSky(), env = new THREE.Scene(), pm = new THREE.PMREMGenerator(renderer);
+  env.add(new THREE.Mesh(new THREE.SphereGeometry(100, 24, 16), new THREE.MeshBasicMaterial({
+    side: THREE.BackSide, map: canvasTexture(8, 256, g => {
+      const s = g.createLinearGradient(0, 0, 0, 256);
+      [[0, '#93a9d6'], [.4, '#d9d3dc'], [.5, '#ffe9c6'], [.56, '#8c7566'], [1, '#5d4c46']].forEach(q => s.addColorStop(...q));
+      g.fillStyle = s; g.fillRect(0, 0, 8, 256);
+    }) })));
+  scene.environment = pm.fromScene(env, .02, 1, 400).texture;
+  pm.dispose();
+  scene.add(sky, buildArena());
+
+  const sun = new THREE.DirectionalLight('#fff0d6', 2.7);
+  sun.position.set(11, 17, 12);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  Object.assign(sun.shadow.camera, { left: -11, right: 11, top: 11, bottom: -11, near: 1, far: 50 });
+  sun.shadow.bias = -.0006; sun.shadow.normalBias = .03;
+  const rim = new THREE.DirectionalLight('#ffb98c', 1.5);
+  rim.position.set(-12, 8, -12);
+  scene.add(sun, rim);
+}
+
+function resize() {
+  if (!renderer) return;
+  const w = $('stage').clientWidth, h = $('stage').clientHeight;
+  if (!w || !h) return;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  dirty = true;
+}
+function place() {
+  const half = Math.tan(camera.fov * Math.PI / 360);
+  const fit = Math.max(4.9 / half, 3.7 / (half * camera.aspect));
+  const d = Math.min(29, fit * cam.r), ce = Math.cos(cam.el);
+  const look = V(-.45 * Math.min(1, cam.r), 4.1 + Math.max(0, 1 - cam.r) * 3.4, 0);
+  camera.position.set(look.x + Math.sin(cam.az) * ce * d, look.y + Math.sin(cam.el) * d, Math.cos(cam.az) * ce * d);
+  camera.lookAt(look);
+  camera.updateProjectionMatrix();
+}
+function turn(dx, dy, zoom = 1) {
+  cam.az -= dx; cam.el = Math.min(1.25, Math.max(.05, cam.el + dy));
+  cam.r = Math.min(1.45, Math.max(.38, cam.r * zoom));
+  touchedAt = performance.now(); dirty = true;
+}
+
+const fingers = new Map();
+canvas.addEventListener('pointerdown', e => { canvas.setPointerCapture(e.pointerId); fingers.set(e.pointerId, [e.clientX, e.clientY]); });
+canvas.addEventListener('pointermove', e => {
+  const was = fingers.get(e.pointerId);
+  if (!was) return;
+  const other = [...fingers].find(([id]) => id !== e.pointerId), now = [e.clientX, e.clientY];
+  if (other) {
+    const gap = q => Math.max(20, Math.hypot(q[0] - other[1][0], q[1] - other[1][1]));
+    turn(0, 0, gap(was) / gap(now));
+  } else turn((now[0] - was[0]) * .009, (now[1] - was[1]) * .006);
+  fingers.set(e.pointerId, now);
+});
+for (const n of ['pointerup', 'pointercancel']) canvas.addEventListener(n, e => fingers.delete(e.pointerId));
+canvas.addEventListener('wheel', e => { e.preventDefault(); turn(0, 0, Math.exp(e.deltaY * .001)); }, { passive: false });
+canvas.addEventListener('keydown', e => {
+  const k = { ArrowLeft: [.12, 0], ArrowRight: [-.12, 0], ArrowUp: [0, .08], ArrowDown: [0, -.08], '+': [0, 0, .9], '=': [0, 0, .9], '-': [0, 0, 1.1] }[e.key];
+  if (k) { e.preventDefault(); turn(...k); }
+});
+const watch = new ResizeObserver(resize);
+watch.observe($('stage'));
+
+let last = 0;
+function frame(ms) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(.05, (ms - last) / 1000), t = ms / 1000;
+  last = ms;
+  if (still.matches ? !dirty : document.hidden) return;
+  if (!still.matches) {
+    // หายใจ หันมองเป็นจังหวะแบบไก่ และหางไหวตามลม
+    rooster.torso.position.y = Math.sin(t * 1.9) * .018;
+    rooster.torso.rotation.z = Math.sin(t * 1.9 + .6) * .006;
+    const beat = Math.floor(t / 1.7), wantY = Math.sin(beat * 12.9) * .32, wantZ = Math.sin(beat * 7.3) * .06;
+    const ease = 1 - Math.exp(-dt * 11);
+    rooster.neck.rotation.y += (wantY - rooster.neck.rotation.y) * ease;
+    rooster.neck.rotation.z += (wantZ - rooster.neck.rotation.z) * ease;
+    rooster.tail.rotation.x = Math.sin(t * 1.1) * .025;
+    if (!fingers.size && ms - touchedAt > 6000) cam.az += dt * .12;
+  }
+  dirty = false;
+  place();
+  renderer.render(scene, camera);
+}
+function start(saved) {
+  for (const k of ['az', 'el', 'r']) if (Number.isFinite(saved?.[k])) cam[k] = saved[k];
+  pick(BREEDS[saved?.breed] ? saved.breed : 0);
+  if (renderer) { resize(); requestAnimationFrame(frame); }
+}
+const hot = window.claude?.hot;
+hot?.snapshot?.(() => ({ ...cam }));
+hot?.ready ? hot.ready(start) : start(hot?.data);
+}
+</script>
+</body>
+</html>
