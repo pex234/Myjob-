@@ -48,7 +48,7 @@ const BREEDS = [
   { name: 'ประดู่หางดำ', about: 'สร้อยแดงเข้มสีเม็ดมะขาม ลำตัวและหางดำ ปากและแข้งสีเข้ม',
     body: '#141217', sheen: '#2b2038', hackle: ['#35090b', '#a3281c'], wing: '#17141a', bay: '#6d1a16',
     tail: ['#0f1216', '#1f3a3c'], fan: '#101014', horn: '#5a4a3c', eye: '#d98f3a' },
-  { name: 'เขียวเลาหางขาว', about: 'สร้อยขาวแซมเขียว ลำตัวดำเหลือบเขียว หางขาว ปากและแข้งสีงาช้าง',
+  { name: 'เขียวเลาหางขาว', about: 'สร้อยขาว ลำตัวและปีกเหลือบเขียว หางขาว ปากและแข้งสีงาช้าง',
     body: '#0f1a17', sheen: '#1c4a3a', hackle: ['#1d5a42', '#eef0dc'], wing: '#12201b', bay: '#2c7a58',
     tail: ['#dfe3d6', '#fbfdf4'], fan: '#10201a', horn: '#e6d8ae', eye: '#f0e2ac' }
 ];
@@ -60,26 +60,33 @@ let seed = 7;
 const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
 const jit = a => (rnd() - .5) * 2 * a;
 const lerp = (a, b, t) => a + (b - a) * t;
+const ease = (a, b, x) => { const q = Math.min(1, Math.max(0, (x - a) / (b - a))); return q * q * (3 - 2 * q); };
+const bump = (x, at, wide) => Math.exp(-Math.pow((x - at) / wide, 2));
 
 // ตาข่ายหนึ่งผืนที่รวมหลายชิ้นไว้ด้วยกัน เพื่อให้มือถือวาดได้เร็ว
 class Mesher {
-  constructor() { this.p = []; this.c = []; this.i = []; }
-  vert(v, c) { this.p.push(v.x, v.y, v.z); this.c.push(c.r, c.g, c.b); return this.p.length / 3 - 1; }
+  constructor() { this.p = []; this.n = []; this.c = []; this.i = []; }
+  vert(v, c, n) { this.p.push(v.x, v.y, v.z); this.n.push(n.x, n.y, n.z); this.c.push(c.r, c.g, c.b); return this.p.length / 3 - 1; }
 
   // ขนหนึ่งเส้น: โคน p, ทิศ d, หันหน้าไปทาง n, โค้งตาม bend
-  feather(p, d, n, len, wid, bend, colorAt, { seg = 5, blunt = 0 } = {}) {
+  // smooth คือสัดส่วนที่ใช้แสงเงาของผิวตัวแทนของขนแต่ละเส้น ยิ่งมากขนยิ่งกลืนเป็นผืนเดียว
+  feather(p, d, n, len, wid, bend, colorAt, { seg = 5, blunt = 0, smooth = .8, along = null, lift = 0 } = {}) {
     const side = V().crossVectors(d, n).normalize(), up = V().crossVectors(side, d).normalize();
+    const lit = [-.7, 0, .7].map(q => up.clone().addScaledVector(side, q).normalize().lerp(n, smooth).normalize());
+    const shade = (on, q) => on.n.clone().addScaledVector(side, q * (1 - smooth)).normalize();
     let prev = null;
     for (let k = 0; k <= seg; k++) {
       const s = k / seg;
-      const q = p.clone().addScaledVector(d, len * s).addScaledVector(bend, len * s * s);
-      const shape = blunt ? Math.sqrt(Math.max(0, 1 - Math.pow(s, 6))) : 1 - Math.pow(s, 2.4);
+      const on = along && along(s);
+      const q = on ? on.p.addScaledVector(on.n, .012 + lift * s) : p.clone().addScaledVector(d, len * s);
+      q.addScaledVector(bend, len * s * s);
+      const shape = blunt ? Math.sqrt(Math.max(0, 1 - Math.pow(s, 6))) : 1 - Math.pow(s, 1.9);
       const w = wid * (.35 + .65 * Math.min(1, s * 3)) * shape;
-      const c = colorAt(s), rim = c.clone().multiplyScalar(.72);
+      const c = colorAt(s), rim = c.clone().multiplyScalar(.86);
       const row = [
-        this.vert(q.clone().addScaledVector(side, -w), rim),
-        this.vert(q.clone().addScaledVector(up, w * .28), c),
-        this.vert(q.clone().addScaledVector(side, w), rim)];
+        this.vert(q.clone().addScaledVector(side, -w), rim, on ? shade(on, -.7) : lit[0]),
+        this.vert(q.clone().addScaledVector(up, w * .2), c, on ? shade(on, 0) : lit[1]),
+        this.vert(q.clone().addScaledVector(side, w), rim, on ? shade(on, .7) : lit[2])];
       if (prev) for (let j = 0; j < 2; j++)
         this.i.push(prev[j], prev[j + 1], row[j], prev[j + 1], row[j + 1], row[j]);
       prev = row;
@@ -91,7 +98,8 @@ class Mesher {
     const base = this.p.length / 3;
     for (let r = 0; r <= rows; r++) for (let k = 0; k <= cols; k++) {
       const t = r / rows, a = k / cols * Math.PI * 2;
-      this.vert(sk.at(t, a).p, colorAt(t, a));
+      const q = sk.at(t, a);
+      this.vert(q.p, colorAt(t, a), q.n);
     }
     const w = cols + 1;
     for (let r = 0; r < rows; r++) for (let k = 0; k < cols; k++) {
@@ -104,8 +112,8 @@ class Mesher {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(this.n, 3));
     g.setIndex(this.i);
-    g.computeVertexNormals();
     const m = new THREE.Mesh(g, mat);
     m.castShadow = m.receiveShadow = true;
     return m;
@@ -116,17 +124,37 @@ class Mesher {
 function skeleton(pts, z = 0) {
   const path = new THREE.CatmullRomCurve3(pts.map(q => V(q[0], q[1])), false, 'centripetal');
   const size = new THREE.CatmullRomCurve3(pts.map(q => V(q[2], q[3])));
-  return {
+  // คำนวณเส้นกลางไว้ล่วงหน้า ปั้นขนหลายพันเส้นจะได้ไม่หน่วงมือถือ
+  const N = 160, table = Array.from({ length: N + 1 }, (_, k) => ({ p: path.getPoint(k / N), T: path.getTangent(k / N), s: size.getPoint(k / N) }));
+  const long = path.getLength();
+  const sk = {
     at(t, a, grow = 1) {
-      const T = path.getTangent(t), N = V(-T.y, T.x), s = size.getPoint(t);
-      const h = Math.max(.004, s.x) * grow, w = Math.max(.004, s.y) * grow;
+      const x = Math.min(N, Math.max(0, t * N)), k = Math.min(N - 1, Math.floor(x)), f = x - k, A = table[k], B = table[k + 1];
+      const T = A.T.clone().lerp(B.T, f).normalize(), up = V(-T.y, T.x);
+      const h = Math.max(.004, lerp(A.s.x, B.s.x, f)) * grow, w = Math.max(.004, lerp(A.s.y, B.s.y, f)) * grow;
       const cs = Math.cos(a), sn = Math.sin(a);
       return {
-        p: path.getPoint(t).addScaledVector(N, cs * h).add(V(0, 0, sn * w + z)),
-        n: N.clone().multiplyScalar(cs / h).add(V(0, 0, sn / w)).normalize(), T
+        p: A.p.clone().lerp(B.p, f).addScaledVector(up, cs * h).add(V(0, 0, sn * w + z)),
+        n: up.multiplyScalar(cs / h).add(V(0, 0, sn / w)).normalize(), T
+      };
+    },
+    // ทิศที่ขนไหลไปตามผิวจริง (ย้อนไปทางต้นเส้น) และแนวตั้งฉากของผิวตรงนั้น
+    skinAt(t, a, grow = 1) {
+      const s = sk.at(t, a, grow);
+      s.flow = sk.at(Math.max(0, t - .02), a, grow).p.sub(sk.at(Math.min(1, t + .02), a, grow).p).normalize();
+      s.n.addScaledVector(s.flow, -s.n.dot(s.flow)).normalize();
+      return s;
+    },
+    // แนวขนที่แนบโค้งไปกับผิวตลอดเส้น พ้น tMin แล้วปล่อยปลายพุ่งออกตรงๆ
+    drape(t, a, grow, len, tMin = .04) {
+      return s => {
+        const want = t - len * s / long, q = sk.skinAt(Math.max(tMin, want), a, grow);
+        if (want < tMin) q.p.addScaledVector(q.flow, (tMin - want) * long);
+        return q;
       };
     }
   };
+  return sk;
 }
 
 // ---------- ปั้นไก่ ----------
@@ -136,11 +164,12 @@ const horny = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .3
 const shiny = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .08 });
 
 function blob(m, x, y, z, rx, ry, rz, color, tilt = 0) {
-  const g = new THREE.SphereGeometry(1, 14, 10), pos = g.attributes.position, base = m.p.length / 3, c = C(color);
+  const g = new THREE.SphereGeometry(1, 24, 16), pos = g.attributes.position, base = m.p.length / 3, c = C(color);
   for (let k = 0; k < pos.count; k++) {
     const v = V().fromBufferAttribute(pos, k);
+    const n = V(v.x / rx, v.y / ry, v.z / rz).normalize().applyAxisAngle(V(0, 0, 1), tilt);
     v.set(v.x * rx, v.y * ry, v.z * rz).applyAxisAngle(V(0, 0, 1), tilt);
-    m.vert(v.add(V(x, y, z)), c);
+    m.vert(v.add(V(x, y, z)), c, n);
   }
   for (const k of g.index.array) m.i.push(base + k);
 }
@@ -151,54 +180,51 @@ function buildRooster(b) {
   const black = C(b.body), sheen = C(b.sheen), root = C(b.hackle[0]), tip = C(b.hackle[1]);
   const wing = C(b.wing), bay = C(b.bay), horn = C(b.horn), red = C('#b3202a'), darkRed = C('#7d1420');
   const mix = (p, q, t) => p.clone().lerp(q, t);
-  const dark = () => { const c = mix(black, sheen, rnd() * .7); return s => mix(c, sheen, s * .5); };
-  const gold = () => { const j = .88 + rnd() * .2; return s => mix(root, tip, Math.min(1, s * 1.5)).multiplyScalar(j); };
+  const dark = () => { const c = mix(black, sheen, .15 + rnd() * .2); return s => mix(c, sheen, s * .35); };
+  const gold = (from = 0) => { const j = .95 + rnd() * .1; return s => mix(root, tip, Math.min(1, from + s * 1.5)).multiplyScalar(j); };
 
   // ลำตัว อกผายไหล่ยก ท้ายลาด
   const bodySk = skeleton([
     [-1.55, 3.3, .1, .1], [-1.25, 3.5, .45, .42], [-.65, 3.8, .82, .78], [.05, 4.15, 1, 1],
     [.65, 4.6, .94, .98], [1.02, 5.1, .66, .7], [1.12, 5.5, .4, .44]]);
   const flesh = new Mesher(), coat = new Mesher();
-  flesh.loft(bodySk, 24, 24, () => black);
-  for (let r = 0; r < 19; r++) {
-    const t = .97 - r * .048;
-    for (let k = 0; k < 24; k++) {
-      const s = bodySk.at(t, (k + (r % 2) / 2) / 24 * Math.PI * 2);
-      const d = s.T.clone().negate().addScaledVector(s.n, .16).normalize();
-      coat.feather(s.p, d, s.n, .5 + rnd() * .1, .16, s.n.clone().multiplyScalar(-.18), dark(), { seg: 4, blunt: 1 });
+  flesh.loft(bodySk, 48, 48, () => mix(black, sheen, .2));
+  for (let r = 0; r < 34; r++) {
+    const t = .985 - r * .0285;
+    for (let k = 0; k < 40; k++) {
+      const s = bodySk.skinAt(t, (k + (r % 2) / 2) / 40 * Math.PI * 2);
+      const d = s.flow.clone().addScaledVector(s.n, .07).normalize();
+      coat.feather(s.p, d, s.n, .4, .105, V(), dark(), { seg: 4, blunt: 1, smooth: .85, lift: .03, along: bodySk.drape(t, (k + (r % 2) / 2) / 40 * Math.PI * 2, 1, .38 + rnd() * .08) });
     }
   }
-  // สร้อยหลังและระย้า ไหลจากหลังลงสองข้างโคนหาง
-  for (let r = 0; r < 9; r++) for (let k = 0; k < 17; k++) {
-    const a = (k / 16 - .5) * 1.9 + jit(.05), s = bodySk.at(.6 - r * .055, a, 1.06);
-    const d = s.T.clone().negate().addScaledVector(s.n, .2).add(V(0, 0, a * .1)).normalize();
-    const L = (1 + r * .05 + rnd() * .25) * (1 - Math.abs(a) * .22);
-    coat.feather(s.p, d, s.n, L, .07, V(-.05, -.3 - Math.abs(a) * .22, a * .08), gold(), { seg: 6 });
+  // สร้อยหลังและระย้า ไหลจากหลังลงสองข้างโคนหาง เส้นเล็กและถี่
+  for (let r = 0; r < 16; r++) for (let k = 0; k < 34; k++) {
+    const a = (k / 33 - .5) * 1.9 + jit(.04), t = .7 - r * .034, s = bodySk.skinAt(t, a, 1.12);
+    const d = s.flow.clone().addScaledVector(s.n, .1).add(V(0, 0, a * .08)).normalize();
+    const L = (.75 + r * .035 + rnd() * .35) * (1 - Math.abs(a) * .3);
+    coat.feather(s.p, d, s.n, L, .046, V(-.02, -.1 - Math.abs(a) * .08, a * .05), gold(), { seg: 8, smooth: .85, lift: .04, along: bodySk.drape(t, a, 1.12, L, .2) });
   }
-  // ปีกหุบสองข้าง เรียงขนปีกยาว ขนกลาง และหัวปีก
-  for (const z of [-1, 1]) {
-    const rows = [
-      // จำนวน, t เริ่ม, t จบ, มุมเริ่ม, มุมจบ, ยาว, กว้าง, ขยาย, สี
-      [11, .60, .44, 2.05, 1.05, 1.75, .17, 1.12, wing, wing],
-      [10, .68, .52, 1.85, 1.0, 1.0, .17, 1.17, bay, wing],
-      [10, .76, .60, 2.05, .95, .62, .16, 1.2, wing, sheen],
-      [9, .82, .68, 1.85, .92, .5, .15, 1.2, bay, tip],
-      [8, .88, .77, 1.95, .95, .46, .14, 1.17, wing, sheen]];
-    for (const [n, t0, t1, a0, a1, L, W, grow, c0, c1] of rows) for (let k = 0; k < n; k++) {
-      const u = k / (n - 1), s = bodySk.at(lerp(t0, t1, u), z * lerp(a0, a1, u), grow + u * .015);
-      const d = s.T.clone().negate().addScaledVector(s.n, .05).normalize();
-      const j = .9 + rnd() * .2;
-      coat.feather(s.p, d, s.n, L * (.86 + u * .14), W, V(.02, -.03, -z * .1),
-        q => mix(c0, c1, q).multiplyScalar(j), { seg: 6, blunt: 1 });
+  // ปีกหุบแนบลำตัว: ขนปีกยาวหนึ่งแถว แล้วขนคลุมไล่ขนาดเล็กลงขึ้นไปถึงบ่า สีไล่ต่อกันไม่เป็นแถบ
+  for (const z of [-1, 1]) for (let r = 0; r < 13; r++) {
+    const q = r / 12, flight = r < 2, n = flight ? 15 : 18;
+    for (let k = 0; k < n; k++) {
+      const u = k / (n - 1), lift = lerp(1.03, flight ? 1.09 + r * .02 : 1.15, ease(0, .3, u) * (1 - ease(.8, 1, q) * .6));
+      const t = lerp(lerp(.6, .88, q), lerp(.44, .74, q), u), a = z * lerp(1.95, lerp(1.05, .85, q), u), s = bodySk.skinAt(t, a, lift);
+      const d = s.flow.clone().addScaledVector(s.n, .035).normalize();
+      const glow = .9 * bump(q, .32, .19) * ease(0, .35, u) * (1 - .4 * ease(.75, 1, u));
+      const base = mix(wing, sheen, .2 + rnd() * .12), tint = mix(base, bay, glow);
+      const L = flight ? 1.72 - r * .3 : lerp(.95, .36, ease(.1, 1, q));
+      coat.feather(s.p, d, s.n, L * (.88 + u * .12), flight ? .13 : lerp(.12, .09, q), V(),
+        v => mix(base, tint, .55 + v * .45), { seg: 7, blunt: 1, smooth: flight ? .4 : .6, lift: .035, along: bodySk.drape(t, a, lift, L, .38) });
     }
   }
-  // สร้อยคอชั้นล่าง คลุมจากโคนคอลงบ่า
-  for (let r = 0; r < 6; r++) for (let k = 0; k < 26; k++) {
-    const a = (k + (r % 2) / 2) / 26 * Math.PI * 2, back = .5 + .5 * Math.cos(a);
+  // สร้อยคอชั้นล่าง คลุมจากโคนคอลงบ่าและหลัง
+  for (let r = 0; r < 9; r++) for (let k = 0; k < 44; k++) {
+    const a = (k + (r % 2) / 2) / 44 * Math.PI * 2, back = .5 + .5 * Math.cos(a);
     if (back < .3) continue;                                 // อกคงสีดำ
-    const s = bodySk.at(.82 + r * .034, a, 1.07);
-    const d = s.T.clone().negate().addScaledVector(s.n, .2).normalize();
-    coat.feather(s.p, d, s.n, .55 + back * .55 + rnd() * .16, .085, s.n.clone().multiplyScalar(-.16), gold(), { seg: 6 });
+    const t = .8 + r * .021, L = .4 + back * .5 + rnd() * .3, s = bodySk.skinAt(t, a, 1.17);
+    const d = s.flow.clone().addScaledVector(s.n, .1).normalize();
+    coat.feather(s.p, d, s.n, L, .05, V(), gold(.75), { seg: 7, smooth: .85, lift: .02, along: bodySk.drape(t, a, 1.17, L) });
   }
   torso.add(flesh.mesh(plume), coat.mesh(plume));
 
@@ -208,13 +234,13 @@ function buildRooster(b) {
     for (let k = 0; k < 7; k++) {
       const e = .78 - k * .12;
       tl.feather(V(-1.15, 3.72 - k * .05, z * (.05 + k * .035)), V(-Math.cos(e), Math.sin(e), z * .06 * k * .6).normalize(),
-        V(.1, .1, z), 1.9 - k * .08, .23, V(-.12, -.1, z * .02), s => mix(fan, sheen, s * .35), { seg: 7, blunt: 1 });
+        V(.1, .1, z), 1.9 - k * .08, .23, V(-.12, -.1, z * .02), s => mix(fan, sheen, s * .35), { seg: 12, blunt: 1, smooth: .3 });
     }
-    for (let k = 0; k < 14; k++) {
-      const e = 1.16 - k * .085 + jit(.03), L = 4.1 - k * .19 + jit(.12);
-      tl.feather(V(-1.0 - k * .02, 3.95 - k * .045, z * (.05 + k * .035)),
-        V(-Math.cos(e), Math.sin(e), z * (.03 + k * .025)).normalize(), V(.25, .25, z * .9),
-        L, .2 - k * .006, V(-.42, -.72 + k * .02, z * .06), s => mix(t0, t1, s), { seg: 14 });
+    for (let k = 0; k < 22; k++) {
+      const e = 1.16 - k * .054 + jit(.02), L = 4.1 - k * .12 + jit(.12);
+      tl.feather(V(-1.0 - k * .013, 3.95 - k * .029, z * (.04 + k * .022)),
+        V(-Math.cos(e), Math.sin(e), z * (.03 + k * .016)).normalize(), V(.25, .25, z * .9),
+        L, .17 - k * .003, V(-.42, -.72 + k * .013, z * .06), s => mix(t0, t1, s), { seg: 20, smooth: .35 });
     }
   }
   tail.add(tl.mesh(plume));
@@ -224,37 +250,54 @@ function buildRooster(b) {
   neck.position.set(1.0, 5.0, 0);
   const nk = new Mesher(), hk = new Mesher(), face = new Mesher(), bill = new Mesher(), eyes = new Mesher();
   const neckSk = skeleton([[-.12, -.35, .5, .55], [.06, .25, .42, .44], [.13, .8, .31, .31], [.17, 1.35, .25, .24], [.27, 1.85, .23, .21], [.36, 2.08, .2, .18]]);
-  nk.loft(neckSk, 18, 18, (t, a) => t > .62 && Math.cos(a) < -.15 ? red : root);
-  for (let r = 0; r < 17; r++) {
-    const u = r / 16, t = .93 - u * .56, n = 22;             // หยุดเหนือบ่า ขนล่างกางคลุมไหล่
+  // หนังแดงใต้คอค่อยๆ จางเข้าหาสร้อย ไม่ตัดเป็นเส้น
+  const bareFrom = a => .93 - .27 * ease(.1, .95, -Math.cos(a));
+  nk.loft(neckSk, 48, 40, (t, a) => mix(root, red, ease(-.1, .06, t - bareFrom(a))));
+  for (let r = 0; r < 32; r++) {
+    const u = r / 31, t = .94 - u * .58, n = 34;             // หยุดเหนือบ่า ขนล่างกางคลุมไหล่
     for (let k = 0; k < n; k++) {
-      const a = (k + (r % 2) / 2) / n * Math.PI * 2;
-      if (t > .66 && Math.cos(a) < -.3) continue;            // เว้นหนังแดงใต้คอ
-      const s = neckSk.at(t, a);
-      const d = s.T.clone().negate().addScaledVector(s.n, .18 + .5 * u * u).normalize();
-      hk.feather(s.p, d, s.n, .48 + u * .5 + rnd() * .1, .06 + u * .03, s.n.clone().multiplyScalar(.03 - u * .1), gold(), { seg: 5 });
+      const a = (k + (r % 2) / 2) / n * Math.PI * 2 + jit(.03), room = bareFrom(a) - t + jit(.025);
+      if (room < 0) continue;
+      const s = neckSk.skinAt(t, a);
+      const d = s.flow.clone().addScaledVector(s.n, .07 + .42 * u * u).normalize();
+      hk.feather(s.p, d, s.n, (.4 + u * .45 + rnd() * (.08 + u * .28)) * (.45 + .55 * ease(0, .12, room)), .036 + u * .02,
+        s.n.clone().multiplyScalar(.02 - u * .1), gold(u * .6), { seg: 6, smooth: .88 });
     }
   }
-  // หัวทรงยาว โหนกคิ้วชัด หน้าแดง
-  const headSk = skeleton([[.04, 2.2, .05, .05], [.12, 2.22, .2, .17], [.34, 2.26, .27, .225], [.58, 2.24, .235, .19], [.76, 2.19, .16, .13], [.84, 2.16, .1, .09]]);
-  face.loft(headSk, 18, 20, (t, a) => mix(red, darkRed, .35 + .35 * Math.sin(t * 23) * Math.sin(a * 5)));
-  // หงอนหิน สามแถวเตี้ยแนบหัว
-  for (let k = 0; k < 6; k++) {
-    const u = k / 5, h = Math.sin((u * .8 + .15) * Math.PI);
-    blob(face, .24 + u * .46, 2.5 - u * .1, 0, .075, .075 + h * .075, .05, '#c4252e', -.25);
-    for (const z of [-1, 1]) blob(face, .26 + u * .4, 2.47 - u * .09, z * .075, .06, .04 + h * .04, .04, '#a81c27', -.25);
+  // หัวปั้นเป็นผิวเดียว โหนกคิ้วกับแก้มนูนออกมาจากผิว
+  const headSk = skeleton([[-.02, 2.16, .04, .04], [.06, 2.19, .15, .135], [.2, 2.235, .235, .2], [.36, 2.26, .265, .222], [.54, 2.245, .24, .195], [.7, 2.205, .185, .15], [.82, 2.165, .12, .105]]);
+  const skull = { at(t, a) {
+    const side = Math.abs(a > Math.PI ? a - 2 * Math.PI : a);
+    return headSk.at(t, a, 1 + .15 * bump(side, .95, .24) * bump(t, .62, .17) + .06 * bump(side, 2, .5) * bump(t, .45, .2) - .07 * bump(side, 1.45, .2) * bump(t, .6, .12));
+  } };
+  face.loft(skull, 48, 56, (t, a) => mix(red, darkRed, .22 + .2 * bump(t, .6, .14) * bump(Math.abs(Math.sin(a)), 1, .3) + .16 * ease(.5, 1, Math.cos(a))));
+  // หงอนหิน สามแถวเตี้ยแนบหัว นูนเป็นปุ่มมน
+  for (const [z, high, wide] of [[0, .13, .055], [-.085, .085, .045], [.085, .085, .045]]) {
+    const ridge = [];
+    for (let k = 0; k <= 16; k++) {
+      const u = k / 16, hump = Math.sin(u * Math.PI) ** .7;
+      ridge.push([.2 + u * .52, 2.475 - u * .1 - Math.abs(z) * .25 + hump * .02, .015 + high * hump * (.86 + .14 * Math.cos(u * Math.PI * 8)), .012 + wide * hump]);
+    }
+    face.loft(skeleton(ridge, z), 64, 18, (t, a) => mix(C('#a01b26'), C('#cf2f38'), .5 + .5 * Math.cos(a)));
   }
   for (const z of [-1, 1]) {
-    blob(face, .5, 2.37, z * .165, .17, .045, .06, '#96182a', -.22);      // โหนกคิ้ว
-    blob(face, .22, 2.1, z * .18, .075, .11, .035, '#c02a34', .2);        // ตุ้มหู
-    blob(face, .62, 1.99, z * .06, .07, .1, .03, '#b8222c', .3);         // เหนียงเล็ก
-    blob(eyes, .5, 2.28, z * .183, .072, .072, .05, b.eye);
-    blob(eyes, .512, 2.282, z * .222, .036, .038, .018, '#080608');
-    blob(eyes, .524, 2.298, z * .239, .01, .01, .005, '#ffffff');
+    // โหนกคิ้วกดลงเหนือตา ให้แววตาดุ
+    const brow = [];
+    for (let k = 0; k <= 10; k++) {
+      const u = k / 10, h = Math.sin(u * Math.PI) ** .6;
+      brow.push([.33 + u * .4, 2.385 - u * .085 + .02 * Math.sin(u * Math.PI), .006 + .034 * h, .006 + .05 * h]);
+    }
+    face.loft(skeleton(brow, z * .178), 28, 16, () => C('#a21c28'));
+    blob(face, .23, 2.1, z * .165, .07, .115, .04, '#b8283a', .2);       // ตุ้มหู
+    blob(face, .6, 2.02, z * .055, .075, .09, .035, '#a92029', .3);      // เหนียงเล็ก
+    blob(eyes, .5, 2.275, z * .172, .074, .07, .05, '#2a1010');          // ขอบตา
+    blob(eyes, .503, 2.275, z * .18, .06, .058, .05, b.eye);
+    blob(eyes, .512, 2.277, z * .216, .031, .032, .018, '#080608');
+    blob(eyes, .523, 2.291, z * .231, .009, .009, .005, '#ffffff');
   }
   const billTone = (t, a) => horn.clone().multiplyScalar(1.02 - t * .2 - (Math.cos(a) > .8 ? .12 : 0));
-  bill.loft(skeleton([[.7, 2.24, .13, .12], [.88, 2.235, .125, .1], [1.04, 2.19, .09, .068], [1.15, 2.09, .04, .032], [1.17, 2.02, .008, .008]]), 14, 14, billTone);
-  bill.loft(skeleton([[.7, 2.1, .07, .1], [.88, 2.09, .06, .08], [1.03, 2.07, .035, .045], [1.1, 2.06, .006, .008]]), 8, 12, (t, a) => billTone(t, a).multiplyScalar(.82));
+  bill.loft(skeleton([[.7, 2.24, .13, .12], [.88, 2.235, .125, .1], [1.04, 2.19, .09, .068], [1.15, 2.09, .04, .032], [1.17, 2.02, .008, .008]]), 32, 28, billTone);
+  bill.loft(skeleton([[.7, 2.1, .07, .1], [.88, 2.09, .06, .08], [1.03, 2.07, .035, .045], [1.1, 2.06, .006, .008]]), 20, 24, (t, a) => billTone(t, a).multiplyScalar(.82));
   for (const z of [-1, 1]) blob(bill, .9, 2.27, z * .088, .03, .014, .012, '#3a2418', -.2);
   neck.add(nk.mesh(skin), hk.mesh(plume), face.mesh(skin), bill.mesh(horny), eyes.mesh(shiny));
   torso.add(neck);
@@ -262,32 +305,32 @@ function buildRooster(b) {
   // ขา: น่องหุ้มขน แข้งมีเกล็ด เดือย และนิ้ว
   for (const z of [-1, 1]) {
     const leg = new THREE.Group(), th = new Mesher(), sh = new Mesher();
-    const thigh = skeleton([[.38, 4.0, .5, .3], [.36, 3.4, .56, .36], [.16, 2.8, .4, .28], [-.06, 2.3, .23, .18], [-.16, 2.02, .15, .13]]);
-    th.loft(thigh, 14, 16, () => black);
-    for (let r = 0; r < 13; r++) for (let k = 0; k < 14; k++) {
-      const s = thigh.at(.08 + r * .066, (k + (r % 2) / 2) / 14 * Math.PI * 2);
-      const d = s.T.clone().addScaledVector(s.n, .14).normalize();
-      th.feather(s.p, d, s.n, .42 - r * .014, .12 - r * .004, s.n.clone().multiplyScalar(-.2), dark(), { seg: 4, blunt: 1 });
+    const thigh = skeleton([[.3, 4.35, .3, .1], [.36, 3.9, .46, .25], [.36, 3.4, .55, .36], [.16, 2.8, .4, .28], [-.06, 2.3, .23, .18], [-.16, 2.02, .15, .13]]);
+    th.loft(thigh, 32, 32, () => mix(black, sheen, .2));
+    for (let r = 0; r < 25; r++) for (let k = 0; k < 26; k++) {
+      const s = thigh.skinAt(.1 + r * .0352, (k + (r % 2) / 2) / 26 * Math.PI * 2);
+      const d = s.flow.clone().negate().addScaledVector(s.n, .06).normalize();
+      th.feather(s.p, d, s.n, .32 - r * .006, .085 - r * .0019, s.n.clone().multiplyScalar(-.12), dark(), { seg: 4, blunt: 1, smooth: .9 });
     }
     const pts = [];
     for (let k = 0; k <= 26; k++) {
-      const u = k / 26, knob = .05 * Math.exp(-Math.pow(u * 9, 2)) + .045 * Math.exp(-Math.pow((1 - u) * 7, 2));
-      const scale = .012 * (k % 2);
+      const u = k / 26, knob = .02 * Math.exp(-Math.pow(u * 9, 2)) + .045 * Math.exp(-Math.pow((1 - u) * 7, 2));
+      const scale = .004 * (k % 2);
       pts.push([lerp(-.17, .22, u), lerp(2.12, .16, u), .125 + knob + scale, .105 + knob + scale * .6]);
     }
-    sh.loft(skeleton(pts), 104, 14, (t, a) => horn.clone().multiplyScalar(.8 + .24 * Math.abs(Math.sin(t * 13 * Math.PI)) - (Math.cos(a) < 0 ? 0 : .1)));
+    sh.loft(skeleton(pts), 104, 28, (t, a) => horn.clone().multiplyScalar(.92 + .1 * Math.abs(Math.sin(t * 13 * Math.PI)) - ease(-.4, .8, Math.cos(a)) * .1));
     const spur = [[.06, .82, .085, .085], [-.12, .8, .07, .065], [-.3, .84, .045, .04], [-.46, .95, .006, .006]];
-    sh.loft(skeleton(spur), 10, 10, t => horn.clone().multiplyScalar(.95 - t * .45));
+    sh.loft(skeleton(spur), 24, 20, t => horn.clone().multiplyScalar(.95 - t * .45));
     leg.add(th.mesh(plume), sh.mesh(horny));
 
     for (const [ang, L] of [[.5, 1.0], [0, 1.25], [-.5, 1.0], [Math.PI - .25, .62]]) {
       const toe = new Mesher(), q = [];
       for (let k = 0; k <= 14; k++) {
-        const u = k / 14, knuckle = .018 * Math.pow(Math.sin(u * Math.PI * 3.5), 2);
+        const u = k / 14, knuckle = .01 * Math.pow(Math.sin(u * Math.PI * 3.5), 2);
         q.push([u * L, .15 - .06 * u + .05 * Math.sin(u * Math.PI), .105 - .055 * u + knuckle, .11 - .06 * u + knuckle]);
       }
-      toe.loft(skeleton(q), 56, 10, t => horn.clone().multiplyScalar(.78 + .22 * Math.abs(Math.sin(t * 9 * Math.PI))));
-      toe.loft(skeleton([[L - .03, .1, .055, .05], [L + .13, .11, .042, .034], [L + .27, .02, .004, .004]]), 8, 8, () => horn.clone().multiplyScalar(.42));
+      toe.loft(skeleton(q), 56, 20, t => horn.clone().multiplyScalar(.9 + .1 * Math.abs(Math.sin(t * 9 * Math.PI))));
+      toe.loft(skeleton([[L - .03, .1, .055, .05], [L + .13, .11, .042, .034], [L + .27, .02, .004, .004]]), 16, 14, () => horn.clone().multiplyScalar(.42));
       const m = toe.mesh(horny);
       m.position.set(.22, 0, 0);
       m.rotation.y = ang * z;
@@ -450,7 +493,7 @@ function buildArena() {
     const line = new THREE.QuadraticBezierCurve3(p, mid, q);
     g.add(new THREE.Mesh(new THREE.TubeGeometry(line, 20, .04, 4), mat('#e9d9b4')));
     for (let j = 1; j < 18; j++) {
-      const c = line.getPoint(j / 18), T = line.getTangent(j / 18).multiplyScalar(.5), i = [c.clone().sub(T), c.clone().add(T), c.clone().add(V(0, -1.5, 0))].map(v => flags.vert(v, tone[j % 4]));
+      const c = line.getPoint(j / 18), T = line.getTangent(j / 18).multiplyScalar(.5), i = [c.clone().sub(T), c.clone().add(T), c.clone().add(V(0, -1.5, 0))].map(v => flags.vert(v, tone[j % 4], V(c.x, 0, c.z).normalize()));
       flags.i.push(...i);
     }
   }
@@ -576,9 +619,9 @@ function frame(ms) {
     rooster.torso.position.y = Math.sin(t * 1.9) * .018;
     rooster.torso.rotation.z = Math.sin(t * 1.9 + .6) * .006;
     const beat = Math.floor(t / 1.7), wantY = Math.sin(beat * 12.9) * .32, wantZ = Math.sin(beat * 7.3) * .06;
-    const ease = 1 - Math.exp(-dt * 11);
-    rooster.neck.rotation.y += (wantY - rooster.neck.rotation.y) * ease;
-    rooster.neck.rotation.z += (wantZ - rooster.neck.rotation.z) * ease;
+    const follow = 1 - Math.exp(-dt * 11);
+    rooster.neck.rotation.y += (wantY - rooster.neck.rotation.y) * follow;
+    rooster.neck.rotation.z += (wantZ - rooster.neck.rotation.z) * follow;
     rooster.tail.rotation.x = Math.sin(t * 1.1) * .025;
     if (!fingers.size && ms - touchedAt > 6000) cam.az += dt * .12;
   }
